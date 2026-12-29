@@ -248,12 +248,20 @@ class InMemoryStore(BaseStore):
                 for key, filter_value in op.filter.items()
             )
 
-        # Without a filter or a query embedding, the caller keeps only
-        # filtered[offset:offset + limit], so stop collecting there. Negative
-        # bounds keep the full scan, since a slice counts them from the end.
+        # Without a query embedding, the caller keeps only
+        # filtered[offset:offset + limit], so stop collecting once that page is
+        # full. Negative bounds keep the full scan, since a slice counts them
+        # from the end. A filter of plain scalars is compared with equality and
+        # cannot raise, so a filtered scan stops there too; nested filters and
+        # operators keep the full scan, which preserves the errors they raise on
+        # values after the page.
+        scalar_equality_filter = not any(
+            isinstance(filter_value, (dict, list, tuple))
+            for filter_value in (op.filter or {}).values()
+        )
         stop = (
             op.offset + op.limit
-            if not op.filter
+            if scalar_equality_filter
             and not (op.query and self.embeddings)
             and min(op.offset, op.limit) >= 0
             else None
