@@ -9,6 +9,7 @@ from typing import Any
 import pytest
 from pytest_mock import MockerFixture
 
+from langgraph.store import memory
 from langgraph.store.base import (
     GetOp,
     InvalidNamespaceError,
@@ -484,6 +485,47 @@ def test_search_pages_match_full_listing() -> None:
         keys(store.search(("a",), filter={"even": True}, limit=3, offset=2))
         == even[2:5]
     )
+
+
+def test_filtered_search_stops_at_requested_page(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store = InMemoryStore()
+    for i in range(1_000):
+        store.put(("bench",), str(i), {"keep": i % 10 == 0})
+
+    calls = 0
+    compare_values = memory._compare_values
+
+    def counting_compare_values(item_value: Any, filter_value: Any) -> bool:
+        nonlocal calls
+        calls += 1
+        return compare_values(item_value, filter_value)
+
+    monkeypatch.setattr(memory, "_compare_values", counting_compare_values)
+
+    page = store.search(("bench",), filter={"keep": True}, limit=10)
+    assert [item.key for item in page] == [str(i) for i in range(0, 100, 10)]
+    # The first page is filled by the first 91 items, so the remaining 909 are
+    # never filtered.
+    assert calls == 91
+
+    calls = 0
+    page = store.search(("bench",), filter={"keep": True}, limit=10, offset=5)
+    assert [item.key for item in page] == [str(i) for i in range(50, 150, 10)]
+    assert calls == 141
+
+
+def test_operator_filters_still_scan_past_the_page() -> None:
+    store = InMemoryStore()
+    for i in range(10):
+        store.put(("nums",), str(i), {"n": i})
+    store.put(("nums",), "bad", {"n": "not-a-number"})
+
+    # Operator filters keep the full scan, so a later value that cannot be
+    # compared still raises even when the requested page fills first.
+    with pytest.raises(ValueError):
+        store.search(("nums",), filter={"n": {"$gt": 0}}, limit=1)
 
 
 def test_vector_search_scores_every_item(fake_embeddings: CharacterEmbeddings) -> None:
